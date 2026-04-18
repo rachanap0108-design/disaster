@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Nexus FireShield | Smart Detection & Suppression System</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    * {
+      font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    body {
+      background: radial-gradient(circle at 10% 20%, #0a0f1c, #03060c);
+      background-attachment: fixed;
+    }
+    .glass-card {
+      background: rgba(15, 25, 35, 0.65);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 80, 40, 0.2);
+      border-radius: 2rem;
+      box-shadow: 0 20px 35px -12px rgba(0,0,0,0.5), 0 0 0 0.5px rgba(255,100,50,0.1) inset;
+      transition: all 0.25s ease;
+    }
+    .glass-card:hover {
+      border-color: rgba(255, 80, 50, 0.5);
+      box-shadow: 0 24px 40px -14px rgba(0,0,0,0.6);
+    }
+    @keyframes pulse-red {
+      0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); background: rgba(239,68,68,0.2);}
+      70% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); background: rgba(239,68,68,0.35);}
+      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); background: rgba(239,68,68,0.2);}
+    }
+    .danger-pulse {
+      animation: pulse-red 1.2s infinite;
+      border-left: 3px solid #ff4d4d;
+    }
+    .stat-number {
+      background: linear-gradient(135deg, #FFFFFF 0%, #F0F3FA 100%);
+      background-clip: text;
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f1a24;
+      border-radius: 10px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #ff4d2e;
+      border-radius: 10px;
+    }
+    .chart-container {
+      position: relative;
+      height: 200px;
+      width: 100%;
+    }
+    canvas {
+      max-height: 180px;
+      width: 100%;
+    }
+    .sensor-card {
+      transition: all 0.2s cubic-bezier(0.2, 0.9, 0.4, 1.1);
+    }
+  </style>
+</head>
+<body class="text-gray-200 antialiased p-4 md:p-6">
+
+<!-- Main container for dynamic content -->
+<div id="root" class="max-w-[1600px] mx-auto"></div>
+
+<script>
+  // Initial sensor data
+  const INITIAL_NODES = [
+    { room: "Kitchen", node_id: "N1", smoke_density: 124, battery: 82, sensor_status: "online", alarm_state: "normal", suppression_status: "idle", signal: -62, updated: "09:29:58" },
+    { room: "Bedroom", node_id: "N2", smoke_density: 45, battery: 91, sensor_status: "online", alarm_state: "normal", suppression_status: "idle", signal: -55, updated: "09:29:58" },
+    { room: "Living Room", node_id: "N3", smoke_density: 87, battery: 67, sensor_status: "online", alarm_state: "normal", suppression_status: "idle", signal: -71, updated: "09:29:58" },
+    { room: "Garage", node_id: "N4", smoke_density: 210, battery: 44, sensor_status: "online", alarm_state: "warning", suppression_status: "idle", signal: -58, updated: "09:29:58" },
+    { room: "Server Room", node_id: "N5", smoke_density: 32, battery: 98, sensor_status: "online", alarm_state: "normal", suppression_status: "idle", signal: -48, updated: "09:29:58" },
+    { room: "Conference Hall", node_id: "N6", smoke_density: 62, battery: 73, sensor_status: "online", alarm_state: "normal", suppression_status: "idle", signal: -66, updated: "09:29:58" }
+  ];
+  
+  let currentNodes = JSON.parse(JSON.stringify(INITIAL_NODES));
+  let esp32Online = true;
+  let lastSyncTime = new Date().toLocaleString();
+  let suppressionEventsToday = 2;
+  let alertHistory = [];
+  
+  // Store historical data for charts
+  let smokeHistoryData = [];
+  let batteryHistoryData = [];
+  let alertCountHistory = [];
+  let suppressionHistoryData = [];
+  let timeLabels = [];
+  
+  // Initialize history
+  for (let i = 0; i < 20; i++) {
+    const avgDensity = currentNodes.reduce((sum, n) => sum + n.smoke_density, 0) / currentNodes.length;
+    const avgBattery = currentNodes.reduce((sum, n) => sum + n.battery, 0) / currentNodes.length;
+    const alertCount = currentNodes.filter(n => n.alarm_state !== 'normal').length;
+    const suppressionCount = currentNodes.filter(n => n.suppression_status === 'active' || n.suppression_status === 'completed').length;
+    
+    smokeHistoryData.push(avgDensity);
+    batteryHistoryData.push(avgBattery);
+    alertCountHistory.push(alertCount);
+    suppressionHistoryData.push(suppressionCount);
+    timeLabels.push('');
+  }
+  
+  // Chart instances
+  let smokeChart, batteryChart, alertChart, suppressionChart;
+  let chartsInitialized = false;
+  
+  // Initialize charts once
+  function initCharts() {
+    const ctxSmoke = document.getElementById('smokeChart')?.getContext('2d');
+    const ctxBattery = document.getElementById('batteryChart')?.getContext('2d');
+    const ctxAlert = document.getElementById('alertChart')?.getContext('2d');
+    const ctxSuppress = document.getElementById('suppressionChart')?.getContext('2d');
+    
+    if (ctxSmoke && !smokeChart) {
+      smokeChart = new Chart(ctxSmoke, {
+        type: 'line',
+        data: {
+          labels: timeLabels,
+          datasets: [{
+            label: 'Average Smoke Density',
+            data: smokeHistoryData,
+            borderColor: '#ff7b2c',
+            backgroundColor: 'rgba(255, 80, 40, 0.1)',
+            tension: 0.3,
+            fill: true,
+            pointRadius: 3,
+            pointBackgroundColor: '#ff4d2e',
+            pointBorderColor: '#fff',
+            pointBorderWidth: 1
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: true,
+          animation: { duration: 500 },
+          plugins: {
+            legend: { labels: { color: '#ccc', font: { size: 11 } } },
+            tooltip: { mode: 'index', intersect: false }
+          },
+          scales: {
+            y: { 
+              grid: { color: '#2a3a44' }, 
+              title: { display: true, text: 'Smoke Density (0-1000)', color: '#aaa', font: { size: 10 } },
+              min: 0,
+              max: 1000
+            },
+            x: { ticks: { color: '#aaa', maxRotation: 45, autoSkip: true, maxTicksLimit: 6 } }
+          }
+        }
+      });
+    }
+    
+    if (ctxBattery && !batteryChart) {
+      batteryChart = new Chart(ctxBattery, {
+        type: 'line',
+        data: {
+          labels: timeLabels,
+          datasets: [{
+            label: 'Average Battery Level',
+            data: batteryHistoryData,
+            borderColor: '#2dd4bf',
+            backgroundColor: 'rgba(45, 212, 191, 0.1)',
+            tension: 0.3,
+            fill: true,
+            pointRadius: 3,
+            pointBackgroundColor: '#2dd4bf',
+            pointBorderColor: '#fff',
+            pointBorderWidth: 1
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: true,
+          animation: { duration: 500 },
+          plugins: {
+            legend: { labels: { color: '#ccc', font: { size: 11 } } }
+          },
+          scales: {
+            y: { 
+              grid: { color: '#2a3a44' }, 
+              title: { display: true, text: 'Battery (%)', color: '#aaa', font: { size: 10 } },
+              min: 0,
+              max: 100
+            },
+            x: { ticks: { color: '#aaa', maxRotation: 45, autoSkip: true, maxTicksLimit: 6 } }
+          }
+        }
+      });
+    }
+    
+    if (ctxAlert && !alertChart) {
+      alertChart = new Chart(ctxAlert, {
+        type: 'bar',
+        data: {
+          labels: timeLabels,
+          datasets: [{
+            label: 'Active Alerts',
+            data: alertCountHistory,
+            backgroundColor: '#ff8c42',
+            borderRadius: 6,
+            borderWidth: 0
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: true,
+          animation: { duration: 500 },
+          plugins: {
+            legend: { labels: { color: '#ccc', font: { size: 11 } } }
+          },
+          scales: {
+            y: { 
+              grid: { color: '#2a3a44' }, 
+              title: { display: true, text: 'Number of Alerts', color: '#aaa', font: { size: 10 } },
+              beginAtZero: true,
+              ticks: { stepSize: 1 }
+            },
+            x: { ticks: { color: '#aaa', maxRotation: 45, autoSkip: true, maxTicksLimit: 6 } }
+          }
+        }
+      });
+    }
+    
+    if (ctxSuppress && !suppressionChart) {
+      suppressionChart = new Chart(ctxSuppress, {
+        type: 'bar',
+        data: {
+          labels: timeLabels,
+          datasets: [{
+            label: 'Active Suppression Systems',
+            data: suppressionHistoryData,
+            backgroundColor: '#ef4444',
+            borderRadius: 6,
+            borderWidth: 0
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: true,
+          animation: { duration: 500 },
+          plugins: {
+            legend: { labels: { color: '#ccc', font: { size: 11 } } }
+          },
+          scales: {
+            y: { 
+              grid: { color: '#2a3a44' }, 
+              title: { display: true, text: 'Suppression Count', color: '#aaa', font: { size: 10 } },
+              beginAtZero: true,
+              ticks: { stepSize: 1 }
+            },
+            x: { ticks: { color: '#aaa', maxRotation: 45, autoSkip: true, maxTicksLimit: 6 } }
+          }
+        }
+      });
+    }
+    
+    chartsInitialized = true;
+  }
+  
+  // Update charts with new data
+  function updateCharts() {
+    if (!chartsInitialized) return;
+    
+    const avgDensity = currentNodes.reduce((sum, n) => sum + n.smoke_density, 0) / currentNodes.length;
+    const avgBattery = currentNodes.reduce((sum, n) => sum + n.battery, 0) / currentNodes.length;
+    const alertCount = currentNodes.filter(n => n.alarm_state !== 'normal').length;
+    const suppressionCount = currentNodes.filter(n => n.suppression_status === 'active' || n.suppression_status === 'completed').length;
+    const currentTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    
+    // Add new data points
+    smokeHistoryData.push(avgDensity);
+    batteryHistoryData.push(avgBattery);
+    alertCountHistory.push(alertCount);
+    suppressionHistoryData.push(suppressionCount);
+    timeLabels.push(currentTime);
+    
+    // Keep only last 20 points
+    if (smokeHistoryData.length > 20) {
+      smokeHistoryData.shift();
+      batteryHistoryData.shift();
+      alertCountHistory.shift();
+      suppressionHistoryData.shift();
+      timeLabels.shift();
+    }
+    
+    // Update charts
+    if (smokeChart) {
+      smokeChart.data.datasets[0].data = [...smokeHistoryData];
+      smokeChart.data.labels = [...timeLabels];
+      smokeChart.update('none');
+    }
+    
+    if (batteryChart) {
+      batteryChart.data.datasets[0].data = [...batteryHistoryData];
+      batteryChart.data.labels = [...timeLabels];
+      batteryChart.update('none');
+    }
+    
+    if (alertChart) {
+      alertChart.data.datasets[0].data = [...alertCountHistory];
+      alertChart.data.labels = [...timeLabels];
+      alertChart.update('none');
+    }
+    
+    if (suppressionChart) {
+      suppressionChart.data.datasets[0].data = [...suppressionHistoryData];
+      suppressionChart.data.labels = [...timeLabels];
+      suppressionChart.update('none');
+    }
+  }
+  
+  // Simulate live data
+  function simulateLiveData() {
+    for (let node of currentNodes) {
+      let change = (Math.random() - 0.5) * 25;
+      let newDensity = node.smoke_density + change;
+      if (newDensity < 0) newDensity = 0;
+      if (newDensity > 1000) newDensity = 1000;
+      node.smoke_density = Math.floor(newDensity);
+      
+      let oldAlarm = node.alarm_state;
+      if (node.smoke_density >= 600) node.alarm_state = "danger";
+      else if (node.smoke_density >= 250) node.alarm_state = "warning";
+      else node.alarm_state = "normal";
+      
+      if (node.alarm_state === "danger" && node.suppression_status === "idle") {
+        node.suppression_status = "active";
+        suppressionEventsToday += 1;
+        alertHistory.unshift({
+          timestamp: new Date().toLocaleTimeString(),
+          room: node.room,
+          smoke_density: node.smoke_density,
+          alarm_state: "danger",
+          suppression_status: "active",
+          notes: "Auto suppression triggered"
+        });
+      } else if (node.alarm_state === "normal" && node.suppression_status === "active") {
+        node.suppression_status = "completed";
+        setTimeout(() => { 
+          if (node.suppression_status === "completed") node.suppression_status = "idle"; 
+        }, 3000);
+      }
+      
+      if (Math.random() < 0.1 && node.battery > 5) node.battery -= 0.3;
+      if (node.battery < 0) node.battery = 0;
+      node.battery = Math.round(node.battery * 10) / 10;
+      node.updated = new Date().toLocaleTimeString();
+      
+      if (node.alarm_state === "danger" && oldAlarm !== "danger") {
+        alertHistory.unshift({
+          timestamp: new Date().toLocaleTimeString(),
+          room: node.room,
+          smoke_density: node.smoke_density,
+          alarm_state: "danger",
+          suppression_status: node.suppression_status,
+          notes: "🔥 Critical fire detected!"
+        });
+      } else if (node.alarm_state === "warning" && oldAlarm !== "warning") {
+        alertHistory.unshift({
+          timestamp: new Date().toLocaleTimeString(),
+          room: node.room,
+          smoke_density: node.smoke_density,
+          alarm_state: "warning",
+          suppression_status: node.suppression_status,
+          notes: "⚠️ Elevated smoke level"
+        });
+      }
+    }
+    
+    if (alertHistory.length > 50) alertHistory = alertHistory.slice(0, 50);
+    lastSyncTime = new Date().toLocaleString();
+    if (Math.random() < 0.02) esp32Online = !esp32Online;
+  }
+  
+  // Initialize event logs
+  function initEventLogs() {
+    alertHistory = [];
+    for (let node of currentNodes) {
+      if (node.alarm_state !== "normal") {
+        alertHistory.unshift({
+          timestamp: new Date().toLocaleTimeString(),
+          room: node.room,
+          smoke_density: node.smoke_density,
+          alarm_state: node.alarm_state,
+          suppression_status: node.suppression_status,
+          notes: node.alarm_state === "danger" ? "Fire risk active" : "Warning threshold"
+        });
+      }
+    }
+    if (alertHistory.length === 0) {
+      alertHistory.push({
+        timestamp: new Date().toLocaleTimeString(),
+        room: "System",
+        smoke_density: 0,
+        alarm_state: "normal",
+        suppression_status: "idle",
+        notes: "System initialized – all nominal"
+      });
+    }
+  }
+  
+  initEventLogs();
+  
+  // Update only dynamic parts without rebuilding entire DOM
+  function updateDynamicContent() {
+    const stats = getSummaryStats();
+    const dangerNode = currentNodes.find(n => n.alarm_state === 'danger');
+    const activeEmergencyRoom = dangerNode ? dangerNode.room : null;
+    
+    // Update summary cards
+    document.getElementById('total-sensors')?.setAttribute('data-value', stats.totalSensors);
+    document.getElementById('total-sensors')?.setAttribute('data-value', stats.totalSensors);
+    if (document.getElementById('total-sensors')) document.getElementById('total-sensors').innerHTML = stats.totalSensors;
+    if (document.getElementById('active-alerts')) document.getElementById('active-alerts').innerHTML = stats.activeAlerts;
+    if (document.getElementById('suppression-events')) document.getElementById('suppression-events').innerHTML = suppressionEventsToday;
+    if (document.getElementById('avg-smoke')) document.getElementById('avg-smoke').innerHTML = stats.avgSmoke;
+    if (document.getElementById('avg-battery')) document.getElementById('avg-battery').innerHTML = stats.avgBatteryHealth + '%';
+    
+    // Update header status
+    const espStatus = document.getElementById('esp-status');
+    if (espStatus) {
+      espStatus.innerHTML = esp32Online ? 'ESP32 ONLINE' : 'OFFLINE';
+      espStatus.className = `font-mono font-semibold ${esp32Online ? 'text-green-400' : 'text-red-400'}`;
+    }
+    const syncTime = document.getElementById('sync-time');
+    if (syncTime) syncTime.innerHTML = lastSyncTime;
+    
+    // Update alert banner
+    const alertBanner = document.getElementById('alert-banner');
+    if (alertBanner) {
+      if (activeEmergencyRoom) {
+        alertBanner.style.display = 'flex';
+        alertBanner.innerHTML = `
+          <i class="fas fa-exclamation-triangle text-3xl text-red-300"></i>
+          <div>
+            <div class="font-black text-xl">⚠ FIRE ALERT DETECTED IN ROOM ${activeEmergencyRoom}</div>
+            <div class="text-sm text-red-100">Emergency suppression active – evacuate area immediately</div>
+          </div>
+        `;
+      } else {
+        alertBanner.style.display = 'none';
+      }
+    }
+    
+    // Update sensor cards
+    const sensorGrid = document.getElementById('sensor-grid');
+    if (sensorGrid) {
+      sensorGrid.innerHTML = generateSensorCards();
+    }
+    
+    // Update heatmap
+    const heatmap = document.getElementById('heatmap-grid');
+    if (heatmap) {
+      heatmap.innerHTML = generateHeatmap();
+      const heatmapStatus = document.getElementById('heatmap-status');
+      if (heatmapStatus) {
+        heatmapStatus.innerHTML = activeEmergencyRoom ? `🔥 CRITICAL: ${activeEmergencyRoom}` : '✅ All zones nominal';
+      }
+    }
+    
+    // Update event logs
+    const eventLogs = document.getElementById('event-logs');
+    if (eventLogs) {
+      eventLogs.innerHTML = generateEventLogs();
+    }
+    
+    // Update footer status
+    const networkStatus = document.getElementById('network-status');
+    if (networkStatus) {
+      networkStatus.innerHTML = esp32Online ? 'SECURE LINK' : 'DISCONNECTED';
+    }
+    
+    // Update charts
+    updateCharts();
+  }
+  
+  function generateSensorCards() {
+    return currentNodes.map(node => {
+      let alarmColor = node.alarm_state === 'danger' ? 'text-red-500 border-red-500/50 bg-red-500/10' : (node.alarm_state === 'warning' ? 'text-amber-400 border-amber-500/40 bg-amber-500/5' : 'text-emerald-400 border-emerald-500/20');
+      let alarmIcon = node.alarm_state === 'danger' ? 'fa-fire' : (node.alarm_state === 'warning' ? 'fa-exclamation-triangle' : 'fa-check-circle');
+      let suppressionBadge = {
+        idle: 'bg-gray-700/60 text-gray-300',
+        active: 'bg-red-700/80 text-white animate-pulse',
+        completed: 'bg-green-800/60 text-green-200'
+      }[node.suppression_status] || 'bg-gray-600';
+      
+      return `
+        <div class="glass-card sensor-card p-4 rounded-2xl transition-all duration-300 ${node.alarm_state === 'danger' ? 'danger-pulse' : ''}">
+          <div class="flex justify-between items-start">
+            <div>
+              <h3 class="font-bold text-lg flex items-center gap-2">
+                <i class="fas fa-microchip text-sm text-cyan-300"></i> ${node.room}
+              </h3>
+              <p class="text-xs text-gray-400 font-mono">${node.node_id}</p>
+            </div>
+            <div class="flex items-center gap-1">
+              <span class="relative flex h-2 w-2">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full ${node.sensor_status === 'online' ? 'bg-green-400' : 'bg-red-500'} opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-2 w-2 ${node.sensor_status === 'online' ? 'bg-green-500' : 'bg-red-600'}"></span>
+              </span>
+              <span class="text-[11px] ml-1">${node.sensor_status === 'online' ? 'ON' : 'OFF'}</span>
+            </div>
+          </div>
+          <div class="mt-3 grid grid-cols-2 gap-2 text-sm">
+            <div>
+              <span class="text-gray-400 text-xs">🔥 Smoke</span>
+              <div class="font-mono text-xl font-bold ${node.smoke_density > 500 ? 'text-red-400' : node.smoke_density > 200 ? 'text-amber-300' : 'text-cyan-200'}">${node.smoke_density}</div>
+              <div class="text-[10px]">/1000</div>
+            </div>
+            <div>
+              <span class="text-gray-400 text-xs">🔋 Battery</span>
+              <div class="font-mono font-semibold">${node.battery}%</div>
+              <div class="w-full bg-gray-700 rounded-full h-1 mt-1">
+                <div class="bg-gradient-to-r from-cyan-400 to-emerald-400 h-1 rounded-full" style="width:${node.battery}%"></div>
+              </div>
+            </div>
+            <div>
+              <span class="text-gray-400 text-xs"><i class="fas fa-flag"></i> Alarm</span>
+              <div class="flex items-center gap-1 ${alarmColor.split(' ')[0]} font-semibold">
+                <i class="fas ${alarmIcon} text-xs"></i> ${node.alarm_state.toUpperCase()}
+              </div>
+            </div>
+            <div>
+              <span class="text-gray-400 text-xs">🧯 Suppression</span>
+              <span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-mono ${suppressionBadge}">${node.suppression_status}</span>
+            </div>
+            <div>
+              <span class="text-gray-400 text-xs">📶 Signal</span>
+              <span class="font-mono">${node.signal} dBm</span>
+            </div>
+            <div>
+              <span class="text-gray-400 text-xs">🕒 Updated</span>
+              <span class="font-mono text-[11px]">${node.updated}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+  
+  function generateHeatmap() {
+    return currentNodes.map(node => `
+      <div class="text-center p-2 rounded-lg ${node.alarm_state === 'danger' ? 'bg-red-800/60 border border-red-500 shadow-red' : node.alarm_state === 'warning' ? 'bg-amber-800/40' : 'bg-gray-800/30'}">
+        <div class="font-mono text-sm">${node.room}</div>
+        <div class="text-[10px]">${node.alarm_state}</div>
+      </div>
+    `).join('');
+  }
+  
+  function generateEventLogs() {
+    return alertHistory.slice(0, 12).map(ev => `
+      <tr class="border-b border-white/5 hover:bg-white/5 transition">
+        <td class="py-2 px-2 font-mono text-xs">${ev.timestamp}</td>
+        <td class="py-2 px-2 font-medium">${ev.room}</td>
+        <td class="py-2 px-2">${ev.smoke_density}</td>
+        <td class="py-2 px-2">
+          <span class="px-2 py-0.5 rounded-full text-xs ${ev.alarm_state === 'danger' ? 'text-red-400 bg-red-500/20' : ev.alarm_state === 'warning' ? 'text-amber-400 bg-amber-500/20' : 'text-green-400 bg-green-500/20'}">
+            ${ev.alarm_state}
+          </span>
+        </td>
+        <td class="py-2 px-2 capitalize">${ev.suppression_status}</td>
+        <td class="py-2 px-2 text-gray-300 text-xs">${ev.notes}</td>
+      </tr>
+    `).join('');
+  }
+  
+  function getSummaryStats() {
+    const totalSensors = currentNodes.length;
+    const activeAlerts = currentNodes.filter(n => n.alarm_state === 'danger' || n.alarm_state === 'warning').length;
+    const avgSmoke = (currentNodes.reduce((a, b) => a + b.smoke_density, 0) / totalSensors).toFixed(1);
+    const avgBatteryHealth = (currentNodes.reduce((a, b) => a + b.battery, 0) / totalSensors).toFixed(1);
+    return { totalSensors, activeAlerts, suppressionEventsToday, avgSmoke, avgBatteryHealth };
+  }
+  
+  // Initial render of static structure
+  function renderStaticStructure() {
+    const stats = getSummaryStats();
+    const dangerNode = currentNodes.find(n => n.alarm_state === 'danger');
+    const activeEmergencyRoom = dangerNode ? dangerNode.room : null;
+    
+    const html = `
+      <div class="space-y-6">
+        <!-- Alert Banner -->
+        <div id="alert-banner" class="mb-6 bg-gradient-to-r from-red-900/80 to-red-800/70 border-l-8 border-red-500 rounded-xl p-4 flex items-center gap-3 backdrop-blur-md animate-pulse" style="display: ${activeEmergencyRoom ? 'flex' : 'none'}">
+          ${activeEmergencyRoom ? `<i class="fas fa-exclamation-triangle text-3xl text-red-300"></i>
+          <div>
+            <div class="font-black text-xl">⚠ FIRE ALERT DETECTED IN ROOM ${activeEmergencyRoom}</div>
+            <div class="text-sm text-red-100">Emergency suppression active – evacuate area immediately</div>
+          </div>` : ''}
+        </div>
+        
+        <!-- Header -->
+        <div class="glass-card rounded-2xl p-5 flex flex-wrap justify-between items-center gap-4">
+          <div>
+            <h1 class="text-2xl md:text-3xl font-bold bg-gradient-to-r from-white to-orange-300 bg-clip-text text-transparent">Smart Fire Detection & Suppression</h1>
+            <p class="text-gray-400 text-sm">ESP32 · Industrial IoT Safety Mesh</p>
+          </div>
+          <div class="flex gap-4 items-center">
+            <div class="flex items-center gap-2">
+              <i class="fas fa-microchip"></i>
+              <span id="esp-status" class="font-mono font-semibold ${esp32Online ? 'text-green-400' : 'text-red-400'}">${esp32Online ? 'ESP32 ONLINE' : 'OFFLINE'}</span>
+              <span class="w-2 h-2 rounded-full ${esp32Online ? 'bg-green-500 animate-pulse' : 'bg-red-500'}"></span>
+            </div>
+            <div class="text-right">
+              <div class="text-sm font-mono"><i class="far fa-calendar-alt"></i> ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}</div>
+              <div id="sync-time" class="text-xs text-gray-400">Last sync: ${lastSyncTime}</div>
+            </div>
+          </div>
+        </div>
+        
+        <!-- Summary Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-5">
+          <div class="glass-card p-4 rounded-2xl"><div class="flex justify-between"><i class="fas fa-wifi text-2xl text-cyan-400/70"></i><span class="text-xs text-gray-400">live</span></div><div class="mt-2"><div id="total-sensors" class="text-3xl font-black stat-number">${stats.totalSensors}</div><div class="text-xs uppercase tracking-wide text-gray-300">Total Sensors Active</div></div></div>
+          <div class="glass-card p-4 rounded-2xl"><div class="flex justify-between"><i class="fas fa-bell text-2xl text-orange-400/70"></i><span class="text-xs text-gray-400">live</span></div><div class="mt-2"><div id="active-alerts" class="text-3xl font-black stat-number">${stats.activeAlerts}</div><div class="text-xs uppercase tracking-wide text-gray-300">Active Alerts</div></div></div>
+          <div class="glass-card p-4 rounded-2xl"><div class="flex justify-between"><i class="fas fa-fire-extinguisher text-2xl text-red-400/70"></i><span class="text-xs text-gray-400">today</span></div><div class="mt-2"><div id="suppression-events" class="text-3xl font-black stat-number">${suppressionEventsToday}</div><div class="text-xs uppercase tracking-wide text-gray-300">Suppression Events</div></div></div>
+          <div class="glass-card p-4 rounded-2xl"><div class="flex justify-between"><i class="fas fa-smog text-2xl text-amber-400/70"></i><span class="text-xs text-gray-400">avg</span></div><div class="mt-2"><div id="avg-smoke" class="text-3xl font-black stat-number">${stats.avgSmoke}</div><div class="text-xs uppercase tracking-wide text-gray-300">Avg Smoke Density /1000</div></div></div>
+          <div class="glass-card p-4 rounded-2xl"><div class="flex justify-between"><i class="fas fa-battery-full text-2xl text-emerald-400/70"></i><span class="text-xs text-gray-400">health</span></div><div class="mt-2"><div id="avg-battery" class="text-3xl font-black stat-number">${stats.avgBatteryHealth}%</div><div class="text-xs uppercase tracking-wide text-gray-300">Battery Overview</div></div></div>
+        </div>
+        
+        <!-- Sensor Grid -->
+        <div>
+          <div class="flex items-center gap-2 mb-3"><i class="fas fa-th-large text-red-400"></i><h2 class="text-xl font-semibold">Sensor Nodes & Zones</h2><span class="text-xs bg-black/30 px-2 py-0.5 rounded-full">Real-time RF mesh</span></div>
+          <div id="sensor-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">${generateSensorCards()}</div>
+        </div>
+        
+        <!-- Fire Location & First Chart -->
+        <div class="grid lg:grid-cols-2 gap-6">
+          <div class="glass-card p-5 rounded-2xl">
+            <div class="flex items-center gap-2 mb-3"><i class="fas fa-map-marked-alt text-red-400"></i><h3 class="font-bold">Fire Location Heatmap</h3></div>
+            <div class="bg-black/40 rounded-xl p-4">
+              <div id="heatmap-grid" class="grid grid-cols-2 gap-2">${generateHeatmap()}</div>
+              <div id="heatmap-status" class="text-xs text-gray-400 mt-3 text-center">${activeEmergencyRoom ? `🔥 CRITICAL: ${activeEmergencyRoom}` : '✅ All zones nominal'}</div>
+            </div>
+          </div>
+          <div class="glass-card p-5 rounded-2xl">
+            <div class="flex justify-between mb-2"><h3 class="font-bold"><i class="fas fa-chart-line mr-2"></i>Smoke Density Trend</h3><span class="text-[10px] text-gray-400">last 20 updates</span></div>
+            <div class="chart-container"><canvas id="smokeChart"></canvas></div>
+          </div>
+        </div>
+        
+        <!-- Second Row Charts -->
+        <div class="grid lg:grid-cols-2 gap-6">
+          <div class="glass-card p-5 rounded-2xl"><h3 class="font-bold mb-2"><i class="fas fa-chart-simple mr-2"></i>Battery Level Trends</h3><div class="chart-container"><canvas id="batteryChart"></canvas></div></div>
+          <div class="glass-card p-5 rounded-2xl"><h3 class="font-bold mb-2"><i class="fas fa-chart-bar mr-2"></i>Alerts by Time</h3><div class="chart-container"><canvas id="alertChart"></canvas></div></div>
+        </div>
+        
+        <!-- Suppression Chart & Logs -->
+        <div class="glass-card p-5 rounded-2xl">
+          <h3 class="font-bold mb-2"><i class="fas fa-history"></i> Suppression Activations History</h3>
+          <div class="chart-container" style="height: 180px;"><canvas id="suppressionChart"></canvas></div>
+          <h3 class="font-bold mt-6 mb-3"><i class="fas fa-list-alt"></i> Event Logs</h3>
+          <div class="overflow-x-auto max-h-64 overflow-y-auto">
+            <table class="min-w-full text-sm">
+              <thead class="text-gray-400 border-b border-white/10 sticky top-0 bg-gray-900/90">
+                <tr><th class="py-2 px-2 text-left">Timestamp</th><th class="py-2 px-2 text-left">Room</th><th class="py-2 px-2 text-left">Smoke</th><th class="py-2 px-2 text-left">Alarm</th><th class="py-2 px-2 text-left">Suppression</th><th class="py-2 px-2 text-left">Notes</th></tr>
+              </thead>
+              <tbody id="event-logs">${generateEventLogs()}</tbody>
+            </table>
+          </div>
+        </div>
+        
+        <!-- Footer -->
+        <div class="glass-card p-4 rounded-2xl flex flex-wrap justify-between text-xs text-gray-400">
+          <div><i class="fas fa-shield-alt"></i> System: OPERATIONAL</div>
+          <div><i class="fas fa-network-wired"></i> Network: <span id="network-status">${esp32Online ? 'SECURE LINK' : 'DISCONNECTED'}</span></div>
+          <div><i class="fas fa-code-branch"></i> Firmware: v3.2.1-ESP32-S3</div>
+          <div><i class="fas fa-calendar-check"></i> Last Maintenance: 2026-04-01</div>
+        </div>
+      </div>
+    `;
+    
+    document.getElementById('root').innerHTML = html;
+    
+    // Initialize charts after DOM is ready
+    setTimeout(() => {
+      initCharts();
+      updateCharts();
+    }, 100);
+  }
+  
+  // Start everything
+  renderStaticStructure();
+  
+  // Update dynamic content every 3 seconds
+  setInterval(() => {
+    simulateLiveData();
+    updateDynamicContent();
+  }, 3000);
+</script>
+</body>
+</html>
